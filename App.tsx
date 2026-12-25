@@ -10,6 +10,7 @@ import { StatusBar } from 'expo-status-bar';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { BottomBar, TabKey } from './src/components/BottomBar';
 import { FeedAndConfirmModal } from './src/components/FeedAndConfirmModal';
+import { LaunchSplashOverlay } from './src/components/LaunchSplashOverlay';
 import { PermissionOnboardingModal } from './src/components/PermissionOnboardingModal';
 import { TaskDetailModal } from './src/components/TaskDetailModal';
 import { UpdateModal } from './src/components/UpdateModal';
@@ -61,6 +62,7 @@ function AppShell({
   onCompleteOnboarding,
   onConfirmAdd,
   onSaveTask,
+  onToggleCompleteTask,
   onDeleteTask,
   onDeleteTasks,
   onImportBackup,
@@ -91,6 +93,7 @@ function AppShell({
     imageUri?: string
   ) => void;
   onSaveTask: (updated: TaskItem) => void;
+  onToggleCompleteTask: (task: TaskItem) => void;
   onDeleteTask: (id: string) => void;
   onDeleteTasks: (ids: string[]) => void;
   onImportBackup: (data: ParsedBackupResult, mode: 'merge' | 'replace') => void;
@@ -138,6 +141,7 @@ function AppShell({
             tasks={tasks}
             settings={settings}
             onSelectTask={(t) => setSelectedTask(t)}
+            onToggleCompleteTask={onToggleCompleteTask}
             onDeleteTask={onDeleteTask}
             onDeleteTasks={onDeleteTasks}
             onOpenFeed={() => setFeedVisible(true)}
@@ -227,6 +231,8 @@ function AppShell({
         onClose={onCloseUpdateModal}
         onIgnoreVersion={onIgnoreUpdateVersion}
       />
+
+      <LaunchSplashOverlay ready={isHydrated} />
     </SafeAreaView>
   );
 }
@@ -480,6 +486,16 @@ export default function App() {
     }
   };
 
+  const handleToggleCompleteTask = (task: TaskItem) => {
+    const nextStatus = task.status === '已完成' ? '待办' : '已完成';
+    handleSaveTask({
+      ...task,
+      status: nextStatus,
+      completedAt: nextStatus === '已完成' ? Date.now() : undefined,
+      updatedAt: Date.now(),
+    });
+  };
+
   const handleDeleteTask = (id: string) => {
     const target = tasks.find((t) => t.id === id);
     if (target?.calendarEventId) {
@@ -603,6 +619,7 @@ export default function App() {
           onCompleteOnboarding={handleCompleteOnboarding}
           onConfirmAdd={handleConfirmAdd}
           onSaveTask={handleSaveTask}
+          onToggleCompleteTask={handleToggleCompleteTask}
           onDeleteTask={handleDeleteTask}
           onDeleteTasks={handleDeleteTasks}
           onImportBackup={handleImportBackup}

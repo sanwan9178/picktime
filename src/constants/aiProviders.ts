@@ -9,8 +9,8 @@ export const AI_PROVIDER_PRESETS: AIProviderPreset[] = [
     pros: ['单条通知解析成本极低', '中文语义与相对日期换算准确', '国内直连响应迅速'],
     apiKeyUrl: 'https://platform.deepseek.com/api_keys',
     defaultBaseUrl: 'https://api.deepseek.com/v1',
-    defaultModel: 'deepseek-flash',
-    suggestedModels: ['deepseek-flash', 'deepseek-chat', 'deepseek-reasoner'],
+    defaultModel: 'deepseek-chat',
+    suggestedModels: ['deepseek-chat', 'deepseek-reasoner'],
     apiFormat: 'openai',
     supportsVision: true,
     keyPlaceholder: 'sk-xxxxxxxxxxxxxxxx',
@@ -190,7 +190,7 @@ export const AI_PROVIDER_PRESETS: AIProviderPreset[] = [
 ];
 
 export const LEGACY_DEFAULT_MODELS = new Set<string>([
-  'deepseek-chat',
+  'deepseek-flash',
   'qwen-vl-max-latest',
   'glm-4v-flash',
   'moonshot-v1-8k-vision-preview',

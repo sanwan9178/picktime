@@ -10,6 +10,7 @@ import {
   View,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
+import { SwipeableTaskRow } from '../components/SwipeableTaskRow';
 import { getProviderPreset } from '../constants/aiProviders';
 import { useAppTheme } from '../context/AppThemeContext';
 import { AppSettings, TaskItem } from '../types';
@@ -23,6 +24,7 @@ interface HomeScreenProps {
   tasks: TaskItem[];
   settings: AppSettings;
   onSelectTask: (task: TaskItem) => void;
+  onToggleCompleteTask: (task: TaskItem) => void;
   onDeleteTask: (id: string) => void;
   onDeleteTasks: (ids: string[]) => void;
   onOpenFeed: () => void;
@@ -56,6 +58,7 @@ export function HomeScreen({
   tasks,
   settings,
   onSelectTask,
+  onToggleCompleteTask,
   onDeleteTask,
   onDeleteTasks,
   onOpenFeed,
@@ -69,6 +72,7 @@ export function HomeScreen({
   const [statusFilter, setStatusFilter] = useState<'全部' | '未完成' | '已完成'>('全部');
   const [manageMode, setManageMode] = useState(false);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [openSwipeId, setOpenSwipeId] = useState<string | null>(null);
 
   const isCompact = density === 'compact';
 
@@ -142,6 +146,7 @@ export function HomeScreen({
   const toggleManageMode = () => {
     setManageMode((v) => !v);
     setSelectedIds([]);
+    setOpenSwipeId(null);
   };
 
   const toggleSelectId = (id: string) => {
@@ -746,7 +751,7 @@ export function HomeScreen({
                 </Text>
               </View>
 
-              {/* 数据行 */}
+              {/* 数据行（支持左滑快速完成 / 删除） */}
               {sortedAndFiltered.map((item, idx) => {
                 const rem = getRemainingDaysInfo(
                   item.deadline,
@@ -756,118 +761,130 @@ export function HomeScreen({
                 const isDone = item.status === '已完成';
                 const dotColor = getUrgencyDotColor(rem.urgency);
                 const checked = selectedIds.includes(item.id);
+                const rowBgColor = checked
+                  ? colors.primarySoft
+                  : idx % 2 === 1
+                    ? colors.tableRowAlt
+                    : colors.surface;
 
                 return (
-                  <TouchableOpacity
+                  <SwipeableTaskRow
                     key={item.id}
-                    style={[
-                      styles.tableRow,
-                      {
-                        minHeight: isCompact ? 46 : 56,
-                        paddingVertical: isCompact ? 8 : 12,
-                        borderBottomColor: colors.border,
-                        backgroundColor: checked
-                          ? colors.primarySoft
-                          : idx % 2 === 1
-                            ? colors.tableRowAlt
-                            : colors.surface,
-                      },
-                      idx === sortedAndFiltered.length - 1 && {
-                        borderBottomWidth: 0,
-                      },
-                      isDone && !manageMode && styles.tableRowDone,
-                    ]}
-                    activeOpacity={0.72}
-                    onPress={() =>
+                    id={item.id}
+                    isDone={isDone}
+                    disabled={manageMode}
+                    isOpen={openSwipeId === item.id}
+                    onOpen={(rowId) => setOpenSwipeId(rowId)}
+                    onClose={() => setOpenSwipeId(null)}
+                    rowBgColor={rowBgColor}
+                    onPressRow={() =>
                       manageMode ? toggleSelectId(item.id) : onSelectTask(item)
                     }
+                    onToggleComplete={() => onToggleCompleteTask(item)}
+                    onDelete={() => handleDeleteSingle(item)}
                   >
-                    <View style={styles.titleCol}>
-                      {manageMode ? (
-                        <Ionicons
-                          name={checked ? 'checkbox' : 'square-outline'}
-                          size={19}
-                          color={checked ? colors.primary : colors.textMuted}
-                        />
-                      ) : (
-                        <View
-                          style={[
-                            styles.urgencyDot,
-                            {
-                              backgroundColor: isDone
-                                ? 'transparent'
-                                : dotColor,
-                              borderColor: dotColor,
-                              borderWidth: isDone ? 2 : 0,
-                            },
-                          ]}
-                        />
-                      )}
-                      <Text
-                        style={[
-                          styles.cellTitle,
-                          {
-                            color: isDone
-                              ? colors.textMuted
-                              : colors.textPrimary,
-                            fontSize: fs(14),
-                            lineHeight: fs(20),
-                          },
-                          isDone && styles.cellTitleDone,
-                        ]}
-                        numberOfLines={1}
-                      >
-                        {item.title}
-                      </Text>
-                    </View>
-
-                    {manageMode ? (
-                      <TouchableOpacity
-                        style={[
-                          styles.rowDeleteBtn,
-                          { backgroundColor: colors.dangerSoft },
-                        ]}
-                        onPress={() => handleDeleteSingle(item)}
-                      >
-                        <Ionicons
-                          name="trash-outline"
-                          size={15}
-                          color={colors.danger}
-                        />
-                        <Text
-                          style={{
-                            color: colors.danger,
-                            fontSize: fs(11.5),
-                            fontWeight: '700',
-                          }}
-                        >
-                          删除
-                        </Text>
-                      </TouchableOpacity>
-                    ) : (
-                      <View style={styles.deadlineCol}>
+                    <View
+                      style={[
+                        styles.tableRow,
+                        {
+                          minHeight: isCompact ? 46 : 56,
+                          paddingVertical: isCompact ? 8 : 12,
+                          borderBottomColor: colors.border,
+                          backgroundColor: rowBgColor,
+                        },
+                        idx === sortedAndFiltered.length - 1 && {
+                          borderBottomWidth: 0,
+                        },
+                        isDone && !manageMode && styles.tableRowDone,
+                      ]}
+                    >
+                      <View style={styles.titleCol}>
+                        {manageMode ? (
+                          <Ionicons
+                            name={checked ? 'checkbox' : 'square-outline'}
+                            size={19}
+                            color={checked ? colors.primary : colors.textMuted}
+                          />
+                        ) : (
+                          <View
+                            style={[
+                              styles.urgencyDot,
+                              {
+                                backgroundColor: isDone
+                                  ? 'transparent'
+                                  : dotColor,
+                                borderColor: dotColor,
+                                borderWidth: isDone ? 2 : 0,
+                              },
+                            ]}
+                          />
+                        )}
                         <Text
                           style={[
-                            styles.cellDate,
+                            styles.cellTitle,
                             {
-                              fontSize: fs(12.5),
-                              color: item.deadline
-                                ? colors.textSecondary
-                                : colors.textMuted,
+                              color: isDone
+                                ? colors.textMuted
+                                : colors.textPrimary,
+                              fontSize: fs(14),
+                              lineHeight: fs(20),
                             },
+                            isDone && styles.cellTitleDone,
                           ]}
                           numberOfLines={1}
                         >
-                          {item.deadline || '未设定'}
+                          {item.title}
                         </Text>
-                        <Ionicons
-                          name="chevron-forward"
-                          size={15}
-                          color={colors.textMuted}
-                        />
                       </View>
-                    )}
-                  </TouchableOpacity>
+
+                      {manageMode ? (
+                        <TouchableOpacity
+                          style={[
+                            styles.rowDeleteBtn,
+                            { backgroundColor: colors.dangerSoft },
+                          ]}
+                          onPress={() => handleDeleteSingle(item)}
+                        >
+                          <Ionicons
+                            name="trash-outline"
+                            size={15}
+                            color={colors.danger}
+                          />
+                          <Text
+                            style={{
+                              color: colors.danger,
+                              fontSize: fs(11.5),
+                              fontWeight: '700',
+                            }}
+                          >
+                            删除
+                          </Text>
+                        </TouchableOpacity>
+                      ) : (
+                        <View style={styles.deadlineCol}>
+                          <Text
+                            style={[
+                              styles.cellDate,
+                              {
+                                fontSize: fs(12.5),
+                                color: item.deadline
+                                  ? colors.textSecondary
+                                  : colors.textMuted,
+                              },
+                            ]}
+                            numberOfLines={1}
+                          >
+                            {item.deadline || '未设定'}
+                          </Text>
+                          <Ionicons
+                            name="chevron-forward"
+                            size={15}
+                            color={colors.textMuted}
+                          />
+                        </View>
+                      )}
+                    </View>
+                  </SwipeableTaskRow>
                 );
               })}
             </View>
