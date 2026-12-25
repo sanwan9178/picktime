@@ -2,7 +2,7 @@
   "expo": {
     "name": "拾刻",
     "slug": "picktime",
-    "version": "1.4.0",
+    "version": "1.4.1",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "light",
@@ -24,7 +24,7 @@
     },
     "android": {
       "package": "com.sanwan9178.picktime",
-      "versionCode": 4,
+      "versionCode": 5,
       "adaptiveIcon": {
         "backgroundColor": "#FEFFFF",
         "foregroundImage": "./assets/android-icon-foreground.png",
