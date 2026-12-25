@@ -11,6 +11,31 @@ export type CalendarPermissionState =
   | 'web-ics';
 
 const ASSISTANT_CALENDAR_TITLE = '拾刻';
+const PICKTIME_MARKER_PREFIX = '[PickTime-ID:';
+
+/**
+ * 进程内按 task.id 串行化日历操作，彻底杜绝并发写入两条重复日程
+ */
+const taskSyncQueue = new Map<string, Promise<unknown>>();
+/**
+ * 内存级 taskId -> calendarEventId 缓存，避免 React state 异步延迟导致的旧快照重复创建
+ */
+const syncedEventIdCache = new Map<string, string>();
+
+function runSerializedForTask<T>(
+  taskId: string,
+  fn: () => Promise<T>
+): Promise<T> {
+  const prev = taskSyncQueue.get(taskId) ?? Promise.resolve();
+  const next = prev.catch(() => undefined).then(fn);
+  const tracked = next.finally(() => {
+    if (taskSyncQueue.get(taskId) === tracked) {
+      taskSyncQueue.delete(taskId);
+    }
+  });
+  taskSyncQueue.set(taskId, tracked);
+  return next;
+}
 
 export async function getCalendarPermissionStatus(): Promise<CalendarPermissionState> {
   if (Platform.OS === 'web') {
@@ -105,12 +130,17 @@ async function getWritableCalendar(): Promise<Calendar.ExpoCalendar | null> {
 function buildAlarms(reminders: ReminderSettings): Calendar.Alarm[] {
   const hours =
     reminders.leadHours.length > 0 ? reminders.leadHours : [6, 1];
-  return hours
-    .filter((h) => h > 0)
-    .map((h) => ({
-      relativeOffset: -Math.round(h * 60),
-      method: Calendar.AlarmMethod.ALERT,
-    }));
+  const uniqueHours = Array.from(
+    new Set(hours.filter((h) => h > 0).map((h) => Math.round(h * 60)))
+  );
+  return uniqueHours.map((mins) => ({
+    relativeOffset: -mins,
+    method: Calendar.AlarmMethod.ALERT,
+  }));
+}
+
+function buildTaskMarker(taskId: string): string {
+  return `${PICKTIME_MARKER_PREFIX}${taskId}]`;
 }
 
 function buildEventNotes(task: TaskItem): string {
@@ -118,14 +148,48 @@ function buildEventNotes(task: TaskItem): string {
   if (task.category) parts.push(`分类：${task.category}`);
   if (task.locationOrMethod) parts.push(`地点/方式：${task.locationOrMethod}`);
   if (task.notes) parts.push(`备注：${task.notes}`);
-  parts.push('—— 由「拾刻」同步');
+  parts.push(`—— 由「拾刻」同步 ${buildTaskMarker(task.id)}`);
   return parts.join('\n');
 }
 
 /**
- * 将单条事项同步至手机系统日历（若已完成则自动移除对应日历事件）
+ * 在系统日历中查找属于当前 task 的已有日程（同时按唯一指纹与历史同标题兜底），
+ * 防止任何情况下重复创建，并顺手清理历史上已经产生的重复副本。
  */
-export async function syncSingleTaskToSystemCalendar(
+async function findMatchingCalendarEvents(
+  cal: Calendar.ExpoCalendar,
+  task: TaskItem,
+  ddl: Date
+): Promise<Calendar.ExpoCalendarEvent[]> {
+  try {
+    const windowMs = 24 * 60 * 60 * 1000;
+    const start = new Date(ddl.getTime() - windowMs);
+    const end = new Date(ddl.getTime() + windowMs);
+    const events = await cal.listEvents(start, end);
+    const marker = buildTaskMarker(task.id);
+    const expectedTitle = `[DDL] ${task.title}`;
+
+    return events.filter((ev) => {
+      const notes = String(ev.notes || '');
+      if (notes.includes(marker)) {
+        return true;
+      }
+      // 兼容旧版本尚未写 PickTime-ID 时可能重复创建的日程
+      const isSameTitle = ev.title === expectedTitle;
+      const isFromShike =
+        notes.includes('由「拾刻」同步') ||
+        notes.includes('由「个人小助理」同步');
+      return isSameTitle && isFromShike;
+    });
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * 将单条事项同步至手机系统日历（带串行锁 + 缓存 + 系统日历查重去重，绝不重复写入）
+ */
+export function syncSingleTaskToSystemCalendar(
   task: TaskItem,
   reminders: ReminderSettings
 ): Promise<{
@@ -134,103 +198,185 @@ export async function syncSingleTaskToSystemCalendar(
   message: string;
 }> {
   if (Platform.OS === 'web') {
-    const ics = buildTasksIcs([task], reminders);
-    const safeTitle = task.title.replace(/[\\/:*?"<>|]/g, '').slice(0, 18) || '日程';
-    const res = await exportContent(
-      ics,
-      `${safeTitle}.ics`,
-      'text/calendar;charset=utf-8'
-    );
-    return {
-      ok: res.ok,
-      calendarEventId: task.calendarEventId,
-      message: '已导出标准 .ics 日历文件，双击即可导入系统日历并保留提醒闹钟。',
-    };
+    return (async () => {
+      const ics = buildTasksIcs([task], reminders);
+      const safeTitle =
+        task.title.replace(/[\\/:*?"<>|]/g, '').slice(0, 18) || '日程';
+      const res = await exportContent(
+        ics,
+        `${safeTitle}.ics`,
+        'text/calendar;charset=utf-8'
+      );
+      return {
+        ok: res.ok,
+        calendarEventId: task.calendarEventId,
+        message: '已导出 .ics 日历文件',
+      };
+    })();
   }
 
-  const perm = await getCalendarPermissionStatus();
-  if (perm !== 'granted') {
-    return {
-      ok: false,
-      calendarEventId: task.calendarEventId,
-      message: '尚未授权系统日历权限',
-    };
-  }
-
-  // 若事项已完成、已搁置或没有截止时间，移除已有日历事件
-  const ddl = parseDeadline(task.deadline);
-  if (task.status === '已完成' || task.status === '已搁置' || !ddl) {
-    if (task.calendarEventId) {
-      await removeTaskFromSystemCalendar(task.calendarEventId);
-    }
-    return { ok: true, calendarEventId: undefined, message: '已清理对应日历日程' };
-  }
-
-  // 在日历中以 DDL 时刻作为日程结束前 30 分钟的提醒事件
-  const startDate = new Date(ddl.getTime());
-  const endDate = new Date(ddl.getTime() + 30 * 60 * 1000);
-  const eventPayload = {
-    title: `[DDL] ${task.title}`,
-    startDate,
-    endDate,
-    location: task.locationOrMethod || undefined,
-    notes: buildEventNotes(task),
-    alarms: buildAlarms(reminders),
-  };
-
-  try {
-    if (task.calendarEventId) {
-      try {
-        const existing = await Calendar.ExpoCalendarEvent.get(
-          task.calendarEventId
-        );
-        await existing.update(eventPayload);
-        return {
-          ok: true,
-          calendarEventId: task.calendarEventId,
-          message: '已更新系统日历中的对应日程',
-        };
-      } catch {
-        // 原事件可能已被用户手动删除，重新创建
-      }
-    }
-
-    const cal = await getWritableCalendar();
-    if (!cal) {
+  return runSerializedForTask(task.id, async () => {
+    const perm = await getCalendarPermissionStatus();
+    if (perm !== 'granted') {
       return {
         ok: false,
         calendarEventId: task.calendarEventId,
-        message: '未找到可写入的系统日历账户',
+        message: '尚未授权系统日历权限',
       };
     }
 
-    const created = await cal.createEvent(eventPayload);
-    return {
-      ok: true,
-      calendarEventId: created.id,
-      message: '已同步写入手机系统日历（关闭后台也会准时提醒）',
+    const effectiveEventId =
+      task.calendarEventId || syncedEventIdCache.get(task.id);
+
+    // 若事项已完成、已搁置或没有截止时间，移除已有日历事件（含可能的历史重复项）
+    const ddl = parseDeadline(task.deadline);
+    if (task.status === '已完成' || task.status === '已搁置' || !ddl) {
+      await removeEventAndDuplicatesInternal(task, effectiveEventId);
+      syncedEventIdCache.delete(task.id);
+      return {
+        ok: true,
+        calendarEventId: undefined,
+        message: '已清理对应日历日程',
+      };
+    }
+
+    const startDate = new Date(ddl.getTime());
+    const endDate = new Date(ddl.getTime() + 30 * 60 * 1000);
+    const eventPayload = {
+      title: `[DDL] ${task.title}`,
+      startDate,
+      endDate,
+      location: task.locationOrMethod || undefined,
+      notes: buildEventNotes(task),
+      alarms: buildAlarms(reminders),
     };
-  } catch (err) {
-    return {
-      ok: false,
-      calendarEventId: task.calendarEventId,
-      message: err instanceof Error ? err.message : '写入系统日历失败',
-    };
+
+    try {
+      const cal = await getWritableCalendar();
+      if (!cal) {
+        return {
+          ok: false,
+          calendarEventId: effectiveEventId,
+          message: '未找到可写入的系统日历账户',
+        };
+      }
+
+      // 1. 先扫描系统日历中已存在的同任务日程（兼容旧版无 ID 重复项）
+      const matched = await findMatchingCalendarEvents(cal, task, ddl);
+
+      // 2. 如果已知有效 eventId，优先定位它；否则复用扫描到的第一条
+      let primaryEvent: Calendar.ExpoCalendarEvent | null = null;
+      if (effectiveEventId) {
+        primaryEvent =
+          matched.find((ev) => ev.id === effectiveEventId) || null;
+        if (!primaryEvent) {
+          try {
+            primaryEvent = await Calendar.ExpoCalendarEvent.get(
+              effectiveEventId
+            );
+          } catch {
+            primaryEvent = null;
+          }
+        }
+      }
+      if (!primaryEvent && matched.length > 0) {
+        primaryEvent = matched[0];
+      }
+
+      // 3. 若发现已有日程：原地更新，并自动清理多余的重复副本
+      if (primaryEvent) {
+        await primaryEvent.update(eventPayload);
+        for (const dup of matched) {
+          if (dup.id !== primaryEvent.id) {
+            try {
+              await dup.delete();
+            } catch {
+              // ignore
+            }
+          }
+        }
+        syncedEventIdCache.set(task.id, primaryEvent.id);
+        return {
+          ok: true,
+          calendarEventId: primaryEvent.id,
+          message: '已更新系统日历日程',
+        };
+      }
+
+      // 4. 确认系统日历中尚无该任务日程，才新建一条
+      const created = await cal.createEvent(eventPayload);
+      syncedEventIdCache.set(task.id, created.id);
+      return {
+        ok: true,
+        calendarEventId: created.id,
+        message: '已写入手机系统日历',
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        calendarEventId: effectiveEventId,
+        message: err instanceof Error ? err.message : '写入系统日历失败',
+      };
+    }
+  });
+}
+
+async function removeEventAndDuplicatesInternal(
+  task?: TaskItem,
+  knownEventId?: string
+): Promise<void> {
+  const deletedIds = new Set<string>();
+  if (knownEventId) {
+    try {
+      const ev = await Calendar.ExpoCalendarEvent.get(knownEventId);
+      await ev.delete();
+      deletedIds.add(knownEventId);
+    } catch {
+      // ignore if already deleted
+    }
+  }
+  if (task) {
+    const ddl = parseDeadline(task.deadline);
+    if (ddl) {
+      const cal = await getWritableCalendar();
+      if (cal) {
+        const matched = await findMatchingCalendarEvents(cal, task, ddl);
+        for (const ev of matched) {
+          if (!deletedIds.has(ev.id)) {
+            try {
+              await ev.delete();
+            } catch {
+              // ignore
+            }
+          }
+        }
+      }
+    }
   }
 }
 
 export async function removeTaskFromSystemCalendar(
-  calendarEventId?: string
+  calendarEventId?: string,
+  task?: TaskItem
 ): Promise<void> {
-  if (Platform.OS === 'web' || !calendarEventId) return;
-  try {
-    const perm = await getCalendarPermissionStatus();
-    if (perm !== 'granted') return;
-    const ev = await Calendar.ExpoCalendarEvent.get(calendarEventId);
-    await ev.delete();
-  } catch {
-    // ignore if already deleted
-  }
+  if (Platform.OS === 'web') return;
+  const taskId = task?.id || calendarEventId;
+  if (!taskId) return;
+
+  await runSerializedForTask(taskId, async () => {
+    try {
+      const perm = await getCalendarPermissionStatus();
+      if (perm !== 'granted') return;
+      const effectiveId =
+        calendarEventId || (task ? syncedEventIdCache.get(task.id) : undefined);
+      await removeEventAndDuplicatesInternal(task, effectiveId);
+      if (task) {
+        syncedEventIdCache.delete(task.id);
+      }
+    } catch {
+      // ignore
+    }
+  });
 }
 
 /**
@@ -257,7 +403,7 @@ export async function syncAllTasksToSystemCalendar(
       ok: true,
       syncedCount: 0,
       updatedTasks: tasks,
-      message: '当前没有带截止时间的未完成事项可同步。',
+      message: '暂无带截止时间的未完成事项',
     };
   }
 
@@ -273,7 +419,7 @@ export async function syncAllTasksToSystemCalendar(
       ok: true,
       syncedCount: activeDated.length,
       updatedTasks: tasks,
-      message: `已导出 ${activeDated.length} 条未完成事项的 .ics 日历文件（含提前提醒闹钟），双击即可导入系统日历！`,
+      message: `已导出 ${activeDated.length} 条事项的 .ics 日历文件`,
     };
   }
 
@@ -285,7 +431,7 @@ export async function syncAllTasksToSystemCalendar(
         ok: false,
         syncedCount: 0,
         updatedTasks: tasks,
-        message: '未获得系统日历权限，请在手机系统设置中开启日历访问权限。',
+        message: '未获得系统日历权限',
       };
     }
   }
@@ -310,7 +456,7 @@ export async function syncAllTasksToSystemCalendar(
     ok: true,
     syncedCount,
     updatedTasks,
-    message: `已将 ${syncedCount} 条未完成事项同步至手机系统日历！`,
+    message: `已同步 ${syncedCount} 条事项到系统日历`,
   };
 }
 
@@ -350,7 +496,7 @@ export function buildTasksIcs(
   const lines: string[] = [
     'BEGIN:VCALENDAR',
     'VERSION:2.0',
-    'PRODID:-//LifeAssistant//PersonalAssistant//ZH',
+    'PRODID:-//PickTime//ShikeAssistant//ZH',
     'CALSCALE:GREGORIAN',
     'X-WR-CALNAME:拾刻',
   ];
@@ -361,7 +507,7 @@ export function buildTasksIcs(
     const end = new Date(ddl.getTime() + 30 * 60 * 1000);
 
     lines.push('BEGIN:VEVENT');
-    lines.push(`UID:${task.id}@life-assistant.local`);
+    lines.push(`UID:${task.id}@picktime.local`);
     lines.push(`DTSTAMP:${nowUtc}`);
     lines.push(`DTSTART:${formatIcsUtc(ddl)}`);
     lines.push(`DTEND:${formatIcsUtc(end)}`);

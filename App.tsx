@@ -62,6 +62,7 @@ function AppShell({
   onCompleteOnboarding,
   onConfirmAdd,
   onSaveTask,
+  onCalendarSynced,
   onToggleCompleteTask,
   onDeleteTask,
   onDeleteTasks,
@@ -83,16 +84,20 @@ function AppShell({
   onUpdateSettings: (next: AppSettings) => void;
   onResyncNotifications: () => void;
   onSyncAllCalendar: () => Promise<{ ok: boolean; message: string }>;
-  onCompleteOnboarding: (res: {
-    notificationsGranted: boolean;
-    calendarGranted: boolean;
-  }) => void;
+  onCompleteOnboarding: (
+    res: {
+      notificationsGranted: boolean;
+      calendarGranted: boolean;
+    },
+    isFirstLaunch: boolean
+  ) => void;
   onConfirmAdd: (
     drafts: ExtractedDraftItem[],
     rawInput: string,
     imageUri?: string
   ) => void;
   onSaveTask: (updated: TaskItem) => void;
+  onCalendarSynced: (taskId: string, calendarEventId?: string) => void;
   onToggleCompleteTask: (task: TaskItem) => void;
   onDeleteTask: (id: string) => void;
   onDeleteTasks: (ids: string[]) => void;
@@ -107,8 +112,13 @@ function AppShell({
   const [settingsSubPage, setSettingsSubPage] =
     useState<SettingsSubPage>('main');
   const [feedVisible, setFeedVisible] = useState(false);
-  const [selectedTask, setSelectedTask] = useState<TaskItem | null>(null);
+  const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
   const [permissionManageVisible, setPermissionManageVisible] = useState(false);
+
+  const selectedTask = useMemo(
+    () => (selectedTaskId ? tasks.find((t) => t.id === selectedTaskId) ?? null : null),
+    [selectedTaskId, tasks]
+  );
 
   const completedCount = useMemo(
     () => tasks.filter((t) => t.status === '已完成').length,
@@ -140,7 +150,7 @@ function AppShell({
           <HomeScreen
             tasks={tasks}
             settings={settings}
-            onSelectTask={(t) => setSelectedTask(t)}
+            onSelectTask={(t) => setSelectedTaskId(t.id)}
             onToggleCompleteTask={onToggleCompleteTask}
             onDeleteTask={onDeleteTask}
             onDeleteTasks={onDeleteTasks}
@@ -208,8 +218,9 @@ function AppShell({
         categories={settings.basic.categories}
         reminders={settings.reminders}
         autoCleanCompletedDays={settings.basic.autoCleanCompletedDays}
-        onClose={() => setSelectedTask(null)}
+        onClose={() => setSelectedTaskId(null)}
         onSave={onSaveTask}
+        onCalendarSynced={onCalendarSynced}
         onDelete={onDeleteTask}
       />
 
@@ -220,8 +231,9 @@ function AppShell({
         }
         mode={!settings.onboardingCompleted ? 'onboarding' : 'manage'}
         onComplete={(res) => {
+          const isFirstLaunch = !settings.onboardingCompleted;
           setPermissionManageVisible(false);
-          onCompleteOnboarding(res);
+          onCompleteOnboarding(res, isFirstLaunch);
         }}
       />
 
@@ -268,9 +280,7 @@ export default function App() {
       if (removedTasks.length > 0) {
         void saveTasks(keptTasks);
         for (const t of removedTasks) {
-          if (t.calendarEventId) {
-            void removeTaskFromSystemCalendar(t.calendarEventId);
-          }
+          void removeTaskFromSystemCalendar(t.calendarEventId, t);
         }
       }
       setTasks(keptTasks);
@@ -294,9 +304,7 @@ export default function App() {
         if (removedTasks.length === 0) return prev;
         void saveTasks(keptTasks);
         for (const t of removedTasks) {
-          if (t.calendarEventId) {
-            void removeTaskFromSystemCalendar(t.calendarEventId);
-          }
+          void removeTaskFromSystemCalendar(t.calendarEventId, t);
         }
         return keptTasks;
       });
@@ -486,6 +494,17 @@ export default function App() {
     }
   };
 
+  const handleCalendarSynced = useCallback(
+    (taskId: string, calendarEventId?: string) => {
+      persistTasks((prev) =>
+        prev.map((t) =>
+          t.id === taskId ? { ...t, calendarEventId } : t
+        )
+      );
+    },
+    []
+  );
+
   const handleToggleCompleteTask = (task: TaskItem) => {
     const nextStatus = task.status === '已完成' ? '待办' : '已完成';
     handleSaveTask({
@@ -498,8 +517,8 @@ export default function App() {
 
   const handleDeleteTask = (id: string) => {
     const target = tasks.find((t) => t.id === id);
-    if (target?.calendarEventId) {
-      void removeTaskFromSystemCalendar(target.calendarEventId);
+    if (target) {
+      void removeTaskFromSystemCalendar(target.calendarEventId, target);
     }
     persistTasks((prev) => prev.filter((item) => item.id !== id));
   };
@@ -507,8 +526,8 @@ export default function App() {
   const handleDeleteTasks = (ids: string[]) => {
     const idSet = new Set(ids);
     for (const t of tasks) {
-      if (idSet.has(t.id) && t.calendarEventId) {
-        void removeTaskFromSystemCalendar(t.calendarEventId);
+      if (idSet.has(t.id)) {
+        void removeTaskFromSystemCalendar(t.calendarEventId, t);
       }
     }
     persistTasks((prev) => prev.filter((item) => !idSet.has(item.id)));
@@ -525,10 +544,13 @@ export default function App() {
     return { ok: res.ok, message: res.message };
   };
 
-  const handleCompleteOnboarding = (res: {
-    notificationsGranted: boolean;
-    calendarGranted: boolean;
-  }) => {
+  const handleCompleteOnboarding = (
+    res: {
+      notificationsGranted: boolean;
+      calendarGranted: boolean;
+    },
+    isFirstLaunch: boolean
+  ) => {
     const nextSettings: AppSettings = {
       ...settings,
       onboardingCompleted: true,
@@ -539,7 +561,7 @@ export default function App() {
       },
     };
     handleUpdateSettings(nextSettings);
-    if (res.calendarGranted && tasks.length > 0) {
+    if (isFirstLaunch && res.calendarGranted && tasks.length > 0) {
       void (async () => {
         const synced = await syncAllTasksToSystemCalendar(
           tasks,
@@ -619,6 +641,7 @@ export default function App() {
           onCompleteOnboarding={handleCompleteOnboarding}
           onConfirmAdd={handleConfirmAdd}
           onSaveTask={handleSaveTask}
+          onCalendarSynced={handleCalendarSynced}
           onToggleCompleteTask={handleToggleCompleteTask}
           onDeleteTask={handleDeleteTask}
           onDeleteTasks={handleDeleteTasks}

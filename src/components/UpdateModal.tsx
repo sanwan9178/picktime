@@ -49,16 +49,15 @@ export function UpdateModal({
       animationType="fade"
       onRequestClose={release.mandatory ? undefined : onClose}
     >
-      <Pressable
-        style={[styles.overlay, { backgroundColor: colors.overlay }]}
-        onPress={release.mandatory ? undefined : onClose}
-      >
-        <Pressable
+      <View style={[styles.overlay, { backgroundColor: colors.overlay }]}>
+        {!release.mandatory && (
+          <Pressable style={styles.backdrop} onPress={onClose} />
+        )}
+        <View
           style={[
             styles.card,
             { backgroundColor: colors.surface, borderColor: colors.border },
           ]}
-          onPress={(e) => e.stopPropagation()}
         >
           <View style={[styles.header, { borderBottomColor: colors.border }]}>
             <View style={styles.headerLeft}>
@@ -109,6 +108,7 @@ export function UpdateModal({
           <ScrollView
             style={styles.body}
             contentContainerStyle={styles.bodyContent}
+            nestedScrollEnabled
             showsVerticalScrollIndicator={false}
           >
             {release.changelog.map((line, idx) => (
@@ -179,8 +179,8 @@ export function UpdateModal({
               </View>
             )}
           </View>
-        </Pressable>
-      </Pressable>
+        </View>
+      </View>
     </Modal>
   );
 }
@@ -190,6 +190,13 @@ const styles = StyleSheet.create({
     flex: 1,
     justifyContent: 'center',
     padding: 20,
+  },
+  backdrop: {
+    position: 'absolute',
+    top: 0,
+    right: 0,
+    bottom: 0,
+    left: 0,
   },
   card: {
     borderRadius: 20,

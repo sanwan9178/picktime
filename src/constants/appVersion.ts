@@ -2,8 +2,8 @@
  * 拾刻版本与更新配置
  * 发版时请同步更新 app.json 中的 version 字段，并在此填写你的线上 version.json 或 GitHub Releases API 地址。
  */
-export const APP_VERSION = '1.4.1';
-export const APP_BUILD_NUMBER = 5;
+export const APP_VERSION = '1.4.2';
+export const APP_BUILD_NUMBER = 6;
 
 /**
  * 默认远程更新清单地址（打包发布前填入你自己的线上地址，所有用户即可自动收到更新推送）：

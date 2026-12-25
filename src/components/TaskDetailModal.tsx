@@ -12,6 +12,7 @@ import {
   Text,
   TextInput,
   TouchableOpacity,
+  useWindowDimensions,
   View,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
@@ -31,6 +32,7 @@ interface TaskDetailModalProps {
   autoCleanCompletedDays: number;
   onClose: () => void;
   onSave: (updated: TaskItem) => void;
+  onCalendarSynced: (taskId: string, calendarEventId?: string) => void;
   onDelete: (id: string) => void;
 }
 
@@ -47,12 +49,15 @@ export function TaskDetailModal({
   autoCleanCompletedDays,
   onClose,
   onSave,
+  onCalendarSynced,
   onDelete,
 }: TaskDetailModalProps) {
   const { colors, isDark, fs, statusColors, categoryStyle } = useAppTheme();
+  const { height: windowHeight } = useWindowDimensions();
 
   const [mode, setMode] = useState<'table' | 'edit'>('table');
   const [calTip, setCalTip] = useState('');
+  const [syncingCal, setSyncingCal] = useState(false);
   const [title, setTitle] = useState('');
   const [deadline, setDeadline] = useState('');
   const [category, setCategory] = useState('生活');
@@ -60,10 +65,17 @@ export function TaskDetailModal({
   const [status, setStatus] = useState<TaskStatus>('待办');
   const [notes, setNotes] = useState('');
 
+  // 仅当切换查看的事项 ID 时重置界面模式，避免异步回写 calendarEventId 时重置编辑态
   useEffect(() => {
     if (task) {
       setMode('table');
       setCalTip('');
+      setSyncingCal(false);
+    }
+  }, [task?.id]);
+
+  useEffect(() => {
+    if (task) {
       setTitle(task.title);
       setDeadline(task.deadline);
       setCategory(task.category);
@@ -86,17 +98,20 @@ export function TaskDetailModal({
   );
 
   const handleSyncToCalendar = async () => {
+    if (syncingCal) return;
     if (!task.deadline) {
-      setCalTip('该事项未设定截止时间，暂无法写入日历');
+      setCalTip('未设定截止时间');
       return;
     }
-    const res = await syncSingleTaskToSystemCalendar(task, reminders);
-    setCalTip(res.message);
-    if (res.ok && res.calendarEventId && res.calendarEventId !== task.calendarEventId) {
-      onSave({
-        ...task,
-        calendarEventId: res.calendarEventId,
-      });
+    setSyncingCal(true);
+    try {
+      const res = await syncSingleTaskToSystemCalendar(task, reminders);
+      setCalTip(res.message);
+      if (res.ok && res.calendarEventId !== task.calendarEventId) {
+        onCalendarSynced(task.id, res.calendarEventId);
+      }
+    } finally {
+      setSyncingCal(false);
     }
   };
 
@@ -170,16 +185,17 @@ export function TaskDetailModal({
         style={{ flex: 1 }}
         behavior={Platform.OS === 'ios' ? 'padding' : undefined}
       >
-        <Pressable
-          style={[styles.overlay, { backgroundColor: colors.overlay }]}
-          onPress={onClose}
-        >
-          <Pressable
+        <View style={[styles.overlay, { backgroundColor: colors.overlay }]}>
+          <Pressable style={styles.backdrop} onPress={onClose} />
+          <View
             style={[
               styles.sheet,
-              { backgroundColor: colors.surface, borderColor: colors.border },
+              {
+                backgroundColor: colors.surface,
+                borderColor: colors.border,
+                maxHeight: Math.round(windowHeight * 0.86),
+              },
             ]}
-            onPress={(e) => e.stopPropagation()}
           >
             {/* 头部 */}
             <View style={[styles.header, { borderBottomColor: colors.border }]}>
@@ -206,7 +222,10 @@ export function TaskDetailModal({
                 <ScrollView
                   style={styles.body}
                   contentContainerStyle={styles.bodyContent}
-                  showsVerticalScrollIndicator={false}
+                  nestedScrollEnabled
+                  overScrollMode="always"
+                  keyboardShouldPersistTaps="handled"
+                  showsVerticalScrollIndicator
                 >
                   {/* 事件完整结构化表格 */}
                   <View
@@ -284,9 +303,13 @@ export function TaskDetailModal({
                           <TouchableOpacity
                             style={[
                               styles.openUrlChip,
-                              { backgroundColor: colors.primarySoft },
+                              {
+                                backgroundColor: colors.primarySoft,
+                                opacity: syncingCal ? 0.65 : 1,
+                              },
                             ]}
-                            onPress={handleSyncToCalendar}
+                            onPress={() => void handleSyncToCalendar()}
+                            disabled={syncingCal}
                           >
                             <Ionicons
                               name="calendar-outline"
@@ -300,11 +323,13 @@ export function TaskDetailModal({
                                 fontWeight: '700',
                               }}
                             >
-                              {Platform.OS === 'web'
-                                ? '导出 .ics 日历提醒'
-                                : task.calendarEventId
-                                  ? '更新系统日历'
-                                  : '写入系统日历'}
+                              {syncingCal
+                                ? '同步中...'
+                                : Platform.OS === 'web'
+                                  ? '导出 .ics 日历提醒'
+                                  : task.calendarEventId
+                                    ? '更新系统日历'
+                                    : '写入系统日历'}
                             </Text>
                           </TouchableOpacity>
                         )}
@@ -692,7 +717,10 @@ export function TaskDetailModal({
                 <ScrollView
                   style={styles.body}
                   contentContainerStyle={styles.bodyContent}
+                  nestedScrollEnabled
+                  overScrollMode="always"
                   keyboardShouldPersistTaps="handled"
+                  showsVerticalScrollIndicator
                 >
                   <View style={styles.field}>
                     <Text
@@ -909,8 +937,8 @@ export function TaskDetailModal({
                 </View>
               </>
             )}
-          </Pressable>
-        </Pressable>
+          </View>
+        </View>
       </KeyboardAvoidingView>
     </Modal>
   );
@@ -922,10 +950,16 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     padding: 16,
   },
+  backdrop: {
+    position: 'absolute',
+    top: 0,
+    right: 0,
+    bottom: 0,
+    left: 0,
+  },
   sheet: {
     borderRadius: 20,
     borderWidth: 1,
-    maxHeight: '86%',
     overflow: 'hidden',
     shadowColor: '#000',
     shadowOffset: { width: 0, height: 10 },
@@ -958,7 +992,7 @@ const styles = StyleSheet.create({
     padding: 4,
   },
   body: {
-    maxHeight: 520,
+    flexShrink: 1,
   },
   bodyContent: {
     padding: 16,
