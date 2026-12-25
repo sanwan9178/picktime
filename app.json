@@ -1,0 +1,57 @@
+{
+  "expo": {
+    "name": "拾刻",
+    "slug": "picktime",
+    "version": "1.3.0",
+    "orientation": "portrait",
+    "icon": "./assets/icon.png",
+    "userInterfaceStyle": "light",
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "com.sanwan9178.picktime",
+      "infoPlist": {
+        "NSMicrophoneUsageDescription": "用于语音口述待办与通知内容，让 AI 自动提炼事项。",
+        "NSCameraUsageDescription": "用于拍摄纸质通知或屏幕内容，让 AI 自动提取日程。",
+        "NSPhotoLibraryUsageDescription": "用于选择通知截图，让 AI 自动提取关键事项。",
+        "NSCalendarsUsageDescription": "用于将重要截止事项同步至系统日历，后台关闭也能准时提醒。",
+        "NSCalendarsFullAccessUsageDescription": "用于将重要截止事项同步至系统日历并管理提醒，后台关闭也能准时提醒。"
+      }
+    },
+    "android": {
+      "package": "com.sanwan9178.picktime",
+      "versionCode": 3,
+      "adaptiveIcon": {
+        "backgroundColor": "#E6F4FE",
+        "foregroundImage": "./assets/android-icon-foreground.png",
+        "backgroundImage": "./assets/android-icon-background.png",
+        "monochromeImage": "./assets/android-icon-monochrome.png"
+      },
+      "predictiveBackGestureEnabled": false
+    },
+    "web": {
+      "favicon": "./assets/favicon.png"
+    },
+    "plugins": [
+      [
+        "expo-audio",
+        {
+          "microphonePermission": "允许「拾刻」使用麦克风进行语音记录与转文字。"
+        }
+      ],
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "允许「拾刻」访问相册以选择通知截图。",
+          "cameraPermission": "允许「拾刻」使用相机拍摄通知内容。"
+        }
+      ],
+      "expo-notifications",
+      [
+        "expo-calendar",
+        {
+          "calendarPermission": "允许「拾刻」将带截止时间的事项写入系统日历，即使关闭后台也能准时提醒。"
+        }
+      ]
+    ]
+  }
+}

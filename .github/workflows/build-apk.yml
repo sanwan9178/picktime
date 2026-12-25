@@ -1,0 +1,140 @@
+name: Build Android APK & Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: '可选：自定义 Release 标签（留空则自动使用 app.json 版本号，如 v1.3.0）'
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+jobs:
+  build-android-apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Setup JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Setup Gradle cache
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: TypeScript type check
+        run: npx tsc --noEmit
+
+      - name: Read app version
+        id: app_meta
+        run: |
+          APP_VERSION=$(node -p "require('./app.json').expo.version")
+          if [ -n "${{ github.event.inputs.release_tag }}" ]; then
+            TAG_NAME="${{ github.event.inputs.release_tag }}"
+          elif [[ "${{ github.ref }}" == refs/tags/* ]]; then
+            TAG_NAME="${{ github.ref_name }}"
+          else
+            TAG_NAME="v${APP_VERSION}"
+          fi
+          echo "version=${APP_VERSION}" >> "$GITHUB_OUTPUT"
+          echo "tag=${TAG_NAME}" >> "$GITHUB_OUTPUT"
+          echo "Building PickTime ${APP_VERSION} (release tag: ${TAG_NAME})"
+
+      - name: Expo Prebuild Android
+        env:
+          EXPO_NO_TELEMETRY: '1'
+        run: npx expo prebuild --platform android --clean
+
+      - name: Configure Release APK signing
+        run: |
+          if [ -n "${{ secrets.ANDROID_KEYSTORE_BASE64 }}" ]; then
+            echo "Using custom release keystore from GitHub Secrets"
+            echo "${{ secrets.ANDROID_KEYSTORE_BASE64 }}" | base64 -d > android/app/release.keystore
+            cat << 'EOF' >> android/gradle.properties
+          PICKTIME_RELEASE_STORE_FILE=release.keystore
+          PICKTIME_RELEASE_KEY_ALIAS=${{ secrets.ANDROID_KEY_ALIAS }}
+          PICKTIME_RELEASE_STORE_PASSWORD=${{ secrets.ANDROID_STORE_PASSWORD }}
+          PICKTIME_RELEASE_KEY_PASSWORD=${{ secrets.ANDROID_KEY_PASSWORD }}
+          EOF
+            node -e '
+              const fs = require("fs");
+              const p = "android/app/build.gradle";
+              let content = fs.readFileSync(p, "utf8");
+              const releaseSigning = `
+                  release {
+                      if (project.hasProperty("PICKTIME_RELEASE_STORE_FILE")) {
+                          storeFile file(PICKTIME_RELEASE_STORE_FILE)
+                          storePassword PICKTIME_RELEASE_STORE_PASSWORD
+                          keyAlias PICKTIME_RELEASE_KEY_ALIAS
+                          keyPassword PICKTIME_RELEASE_KEY_PASSWORD
+                      }
+                  }`;
+              content = content.replace("signingConfigs {", "signingConfigs {" + releaseSigning);
+              content = content.replace(/release\s*\{[\s\S]*?signingConfig\s+signingConfigs\.debug/, (m) => m.replace("signingConfigs.debug", "signingConfigs.release"));
+              fs.writeFileSync(p, content);
+            '
+          else
+            echo "Using consistent Expo signing config so future APK releases can upgrade in place without reinstalling."
+          fi
+
+      - name: Build Android Release APK
+        working-directory: android
+        env:
+          ORG_GRADLE_PROJECT_reactNativeArchitectures: arm64-v8a,armeabi-v7a
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleRelease --no-daemon
+
+      - name: Prepare APK artifact
+        id: apk
+        run: |
+          APK_SOURCE="android/app/build/outputs/apk/release/app-release.apk"
+          if [ ! -f "$APK_SOURCE" ]; then
+            echo "APK not found at $APK_SOURCE"
+            find android/app/build/outputs -type f
+            exit 1
+          fi
+          APK_NAME="picktime-v${{ steps.app_meta.outputs.version }}.apk"
+          cp "$APK_SOURCE" "$APK_NAME"
+          ls -lh "$APK_NAME"
+          echo "name=${APK_NAME}" >> "$GITHUB_OUTPUT"
+
+      - name: Upload APK build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.apk.outputs.name }}
+          path: ${{ steps.apk.outputs.name }}
+          retention-days: 30
+
+      - name: Publish GitHub Release with APK
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.app_meta.outputs.tag }}
+          name: 拾刻 ${{ steps.app_meta.outputs.tag }}
+          generate_release_notes: true
+          files: |
+            ${{ steps.apk.outputs.name }}
+          body: |
+            ## 拾刻（PickTime） ${{ steps.app_meta.outputs.tag }}
+
+            - 下载下方附件 `${{ steps.apk.outputs.name }}` 即可在 Android 手机直接安装。
+            - 后续版本升级可在「拾刻 → 设置 → 版本更新」中自动检测并覆盖安装。

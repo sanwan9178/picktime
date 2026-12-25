@@ -1,0 +1,13 @@
+{
+  "version": "1.4.0",
+  "buildNumber": 4,
+  "releaseDate": "2027-01-01",
+  "mandatory": false,
+  "changelog": [
+    "新增版本更新提示与一键下载",
+    "优化事项提取速度与界面细节"
+  ],
+  "androidUrl": "https://your-domain.com/releases/shike-v1.4.0.apk",
+  "iosUrl": "https://apps.apple.com/app/id000000000",
+  "webUrl": "https://your-domain.com"
+}
